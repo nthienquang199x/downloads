@@ -1,0 +1,41 @@
+name: windows-smoke
+# Installs the published Windows installers on a clean Windows machine, starts each app, and keeps logs + screenshots.
+on: workflow_dispatch
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Download installers
+        shell: pwsh
+        run: |
+          $base = "https://github.com/nthienquang199x/downloads/releases/download/v2026.11.27"
+          foreach ($f in "Rankora-Desktop-1.0.1-win-x64.exe", "Appdeck-1.0.0-win-x64.exe") {
+            Invoke-WebRequest "$base/$f" -OutFile $f; "{0} {1}" -f $f, (Get-Item $f).Length }
+      - name: Install and run
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($n) { $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
+            [Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size); $bmp.Save("$PWD\out\$n.png") }
+          New-Item -ItemType Directory out | Out-Null
+          foreach ($f in "Rankora-Desktop-1.0.1-win-x64.exe", "Appdeck-1.0.0-win-x64.exe") {
+            "== install $f"; Start-Process ".\$f" -ArgumentList "/S" -Wait; "exit ok" }
+          Get-ChildItem "$env:LOCALAPPDATA\Programs" | Format-Table Name
+          $apps = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Depth 1 -Filter *.exe | Where-Object { $_.Name -notmatch "Uninstall|elevate" }
+          $apps | Format-Table FullName, Length
+          foreach ($a in $apps) {
+            "== start $($a.FullName)"
+            $p = Start-Process $a.FullName -PassThru
+            Start-Sleep 75
+            "alive: $(-not $p.HasExited)"; Shot $a.BaseName
+            Get-Process | Where-Object { $_.Path -like "$env:LOCALAPPDATA\Programs*" } | Format-Table Name, Id, Path
+            Get-Process | Where-Object { $_.Path -like "$env:LOCALAPPDATA\Programs*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 3
+          }
+          Get-ChildItem $env:APPDATA -Directory | Format-Table Name
+          Get-ChildItem $env:APPDATA -Recurse -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object {
+            "===== $($_.FullName)"; Get-Content $_.FullName -Tail 80; Copy-Item $_.FullName "out\$($_.Directory.Parent.Parent.Name)-$($_.Name)" -ErrorAction SilentlyContinue }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: smoke, path: out }
